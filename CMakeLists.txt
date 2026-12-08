@@ -1,125 +1,95 @@
-cmake_minimum_required(VERSION 3.14)
+cmake_minimum_required(VERSION 3.21)
 
-project(OrderBook)
+project(orderbook VERSION 1.0.0 LANGUAGES CXX)
 
-set(CMAKE_CXX_STANDARD 17)
-set(CMAKE_CXX_STANDARD_REQUIRED True)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-# Default to Release for performance runs if not specified
-if(NOT CMAKE_BUILD_TYPE)
-    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+get_property(is_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+if(PROJECT_IS_TOP_LEVEL AND NOT is_multi_config AND NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
 
-if(APPLE)
-    # Prefer arm64 on macOS Apple Silicon
-    set(CMAKE_OSX_ARCHITECTURES "arm64" CACHE STRING "" FORCE)
-    set(RELEASE_FLAGS "-O3 -flto -ffast-math -funroll-loops")
+option(ORDERBOOK_BUILD_TESTS "Build the test suite" ${PROJECT_IS_TOP_LEVEL})
+option(ORDERBOOK_BUILD_BENCHMARKS "Build the benchmarks" ${PROJECT_IS_TOP_LEVEL})
+option(ORDERBOOK_BUILD_EXAMPLES "Build the examples" ${PROJECT_IS_TOP_LEVEL})
+option(ORDERBOOK_SANITIZE "Build with AddressSanitizer and UBSan" OFF)
+option(ORDERBOOK_NATIVE "Tune for the build machine (-march=native)" OFF)
+option(ORDERBOOK_WERROR "Treat warnings as errors" OFF)
+
+# Warning, sanitizer and tuning flags for this project's own targets. Linked
+# PRIVATE so they do not leak into projects that consume the library.
+add_library(orderbook_options INTERFACE)
+if(MSVC)
+  target_compile_options(orderbook_options INTERFACE /W4 $<$<BOOL:${ORDERBOOK_WERROR}>:/WX>)
 else()
-    set(RELEASE_FLAGS "-O3 -march=native -flto -ffast-math -funroll-loops")
+  target_compile_options(orderbook_options INTERFACE
+    -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wsign-conversion
+    $<$<BOOL:${ORDERBOOK_WERROR}>:-Werror>)
+  if(ORDERBOOK_NATIVE)
+    target_compile_options(orderbook_options INTERFACE -march=native)
+  endif()
+  if(ORDERBOOK_SANITIZE)
+    target_compile_options(orderbook_options INTERFACE
+      -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all)
+    target_link_options(orderbook_options INTERFACE -fsanitize=address,undefined)
+  endif()
 endif()
 
-set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} ${RELEASE_FLAGS}")
-set(CMAKE_EXE_LINKER_FLAGS_RELEASE "${CMAKE_EXE_LINKER_FLAGS_RELEASE} -flto")
-
-# Options for building tests and benchmarks
-option(BUILD_TESTS "Build the test suite" ON)
-option(BUILD_BENCHMARKS "Build the benchmarks" ON)
-
-include_directories(include)
-
-# OrderBook library (for reuse in tests and benchmarks)
-add_library(OrderBookLib
-    src/OrderBook.cpp
-)
-target_include_directories(OrderBookLib PUBLIC include)
-
-# Main executable
-add_executable(OrderBook 
-    src/main.cpp
-)
-target_link_libraries(OrderBook OrderBookLib)
-
-if(TARGET OrderBookLib)
-    set_property(TARGET OrderBookLib PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
-endif()
-if(TARGET OrderBook)
-    set_property(TARGET OrderBook PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
+include(CheckIPOSupported)
+check_ipo_supported(RESULT ipo_supported OUTPUT ipo_output LANGUAGES CXX)
+if(ipo_supported AND NOT ORDERBOOK_SANITIZE)
+  set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
 endif()
 
-# Fetch Google Test and Google Benchmark
-if(BUILD_TESTS OR BUILD_BENCHMARKS)
-    include(FetchContent)
+add_library(orderbook src/OrderBook.cpp)
+add_library(orderbook::orderbook ALIAS orderbook)
+target_include_directories(orderbook PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
+target_compile_features(orderbook PUBLIC cxx_std_20)
+target_link_libraries(orderbook PRIVATE orderbook_options)
+
+if(ORDERBOOK_BUILD_EXAMPLES)
+  add_executable(orderbook_demo examples/demo.cpp)
+  target_link_libraries(orderbook_demo PRIVATE orderbook orderbook_options)
 endif()
 
-# Google Test
-if(BUILD_TESTS)
-    FetchContent_Declare(
-        googletest
-        GIT_REPOSITORY https://github.com/google/googletest.git
-        GIT_TAG v1.14.0
-    )
-    # For Windows: Prevent overriding the parent project's compiler/linker settings
-    set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
-    FetchContent_MakeAvailable(googletest)
-    
-    enable_testing()
-    
-    add_executable(OrderBookTests
-        tests/test_order_book.cpp
-    )
-    target_link_libraries(OrderBookTests
-        OrderBookLib
-        gtest
-        gtest_main
-    )
-        if(TARGET OrderBookTests)
-            set_property(TARGET OrderBookTests PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
-        endif()
-    
-    include(GoogleTest)
-    gtest_discover_tests(OrderBookTests)
+if(ORDERBOOK_BUILD_TESTS OR ORDERBOOK_BUILD_BENCHMARKS)
+  include(FetchContent)
 endif()
 
-# Google Benchmark
-if(BUILD_BENCHMARKS)
-    FetchContent_Declare(
-        benchmark
-        GIT_REPOSITORY https://github.com/google/benchmark.git
-        GIT_TAG v1.8.3
-    )
-    set(BENCHMARK_ENABLE_TESTING OFF CACHE BOOL "" FORCE)
-    FetchContent_MakeAvailable(benchmark)
-    
-    add_executable(OrderBookBenchmarks
-        benchmarks/benchmark_order_book.cpp
-    )
-    target_link_libraries(OrderBookBenchmarks
-        OrderBookLib
-        benchmark::benchmark
-        benchmark::benchmark_main
-    )
-    if(TARGET OrderBookBenchmarks)
-      set_property(TARGET OrderBookBenchmarks PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
-    endif()
+if(ORDERBOOK_BUILD_TESTS)
+  FetchContent_Declare(googletest
+    GIT_REPOSITORY https://github.com/google/googletest.git
+    GIT_TAG v1.15.2
+    GIT_SHALLOW TRUE
+    EXCLUDE_FROM_ALL)
+  set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
+  set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
+  FetchContent_MakeAvailable(googletest)
+
+  enable_testing()
+  add_executable(orderbook_tests
+    tests/test_order_book.cpp
+    tests/test_price_ladder.cpp
+    tests/test_differential.cpp)
+  target_link_libraries(orderbook_tests PRIVATE orderbook orderbook_options GTest::gtest_main)
+  include(GoogleTest)
+  gtest_discover_tests(orderbook_tests DISCOVERY_TIMEOUT 60)
 endif()
 
-#[[ # for recording in instruments
-if (APPLE) #cmake -DCMAKE_BUILD_TYPE=Debug ..
-    if (CMAKE_BUILD_TYPE STREQUAL "Debug")
-        target_compile_options(OrderBook PRIVATE -g)
-    endif()
+if(ORDERBOOK_BUILD_BENCHMARKS)
+  FetchContent_Declare(benchmark
+    GIT_REPOSITORY https://github.com/google/benchmark.git
+    GIT_TAG v1.9.1
+    GIT_SHALLOW TRUE
+    EXCLUDE_FROM_ALL)
+  set(BENCHMARK_ENABLE_TESTING OFF CACHE BOOL "" FORCE)
+  set(BENCHMARK_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+  FetchContent_MakeAvailable(benchmark)
 
-    find_program(DSYMUTIL_PROGRAM dsymutil)
-    if (DSYMUTIL_PROGRAM)
-        add_custom_command(
-            TARGET OrderBook
-            POST_BUILD
-            # The command runs dsymutil on the newly built executable.
-            COMMAND ${DSYMUTIL_PROGRAM} "$<TARGET_FILE:OrderBook>"
-            COMMENT "Generating dSYM bundle for OrderBook"
-        )
-    endif()
+  add_executable(orderbook_bench bench/throughput.cpp)
+  target_link_libraries(orderbook_bench PRIVATE orderbook orderbook_options benchmark::benchmark_main)
+
+  add_executable(orderbook_latency bench/latency.cpp)
+  target_link_libraries(orderbook_latency PRIVATE orderbook orderbook_options)
 endif()
-]]#
-
-# set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O3")
